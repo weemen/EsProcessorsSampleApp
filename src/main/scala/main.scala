@@ -11,7 +11,7 @@ import actors.{
   CborSerializable,
   ProcessEvent,
   ProcessorManagerActor,
-  RegisterProcessor
+  RegisterProcessorFactory
 }
 import org.apache.pekko.Done
 
@@ -24,16 +24,20 @@ final case class DomainEventA(myPropertyA: String, myPropertyB: Int)
 final case class DomainEventB(myPropertyX: String, myPropertyY: Int)
     extends CborSerializable
 
+val someProcessorEvents: List[Any] =
+  List(classOf[DomainEventA], classOf[DomainEventB])
+
 class SomeProcessorType(listOfEvents: List[Any])
     extends BaseProcessor(listOfEvents):
 
-  def process(): Option[Done] = {
+  override def process(): Option[Done] =
     for
       eventA <- getEventByType[DomainEventA]
       eventB <- getEventByType[DomainEventB]
-      _ = println(s"<< all events received should send new command here >>")
+      _ = println(
+        s"<< all events received for ${eventA.myPropertyA}, should send new command here >>"
+      )
     yield Done
-  }
 
 @main
 def main(): Unit = {
@@ -42,13 +46,6 @@ def main(): Unit = {
 
   val field_to_match_1 = UUID.randomUUID().toString
   val field_to_match_2 = UUID.randomUUID().toString
-
-  val eventA = DomainEventA(field_to_match_1, 1)
-  val eventB = DomainEventB(field_to_match_1, 2)
-
-  val processor = new SomeProcessorType(listOfEvents =
-    List(classOf[DomainEventA], classOf[DomainEventB])
-  )
 
   implicit val timeout: Timeout = 3.seconds
   implicit val scheduler = system.scheduler
@@ -63,8 +60,33 @@ def main(): Unit = {
   )
   val managerActor = Await.result(managerActorFuture, timeout.duration)
   println("Manager actor spawned")
-  managerActor ! RegisterProcessor(processor)
-  managerActor ! ProcessEvent(eventA, field_to_match_1)
-  managerActor ! ProcessEvent(eventB, field_to_match_1) // Use same ID as event
+
+  // A fresh processor per identifier, so identifiers never share events.
+  // Its actor is named "some-process-<identifier>" and stops once process() returned Some(Done).
+  managerActor ! RegisterProcessorFactory(
+    name = "some-process",
+    listOfEvents = someProcessorEvents,
+    create = () => new SomeProcessorType(someProcessorEvents)
+  )
+
+  // Events may arrive in any order and interleaved between identifiers.
+  managerActor ! ProcessEvent(
+    DomainEventB(field_to_match_1, 2),
+    field_to_match_1
+  )
+  managerActor ! ProcessEvent(
+    DomainEventA(field_to_match_2, 3),
+    field_to_match_2
+  )
+  managerActor ! ProcessEvent(
+    DomainEventA(field_to_match_1, 1),
+    field_to_match_1
+  )
+  managerActor ! ProcessEvent(
+    DomainEventB(field_to_match_2, 4),
+    field_to_match_2
+  )
+
+  Thread.sleep(1000) // let the processing actors finish before shutting down
   system.terminate()
 }
