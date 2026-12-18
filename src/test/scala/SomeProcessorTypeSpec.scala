@@ -1,37 +1,54 @@
 import org.apache.pekko.actor.testkit.typed.scaladsl.ScalaTestWithActorTestKit
 import org.scalatest.wordspec.AnyWordSpecLike
-import actors.{ProcessEvent, ProcessorManagerActor, RegisterProcessor}
-import java.util.UUID
+import actors.{ProcessEvent, ProcessorManagerActor, RegisterProcessorFactory}
 import org.apache.pekko.Done
-import org.apache.pekko.actor.typed.Props
+
+import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
+
+/** SomeProcessorType that records which identifiers it finished. */
+class RecordingProcessor(finished: ConcurrentLinkedQueue[String])
+    extends SomeProcessorType(someProcessorEvents):
+  override def process(): Option[Done] =
+    super.process().map { done =>
+      getEventByType[DomainEventA].foreach(a => finished.add(a.myPropertyA))
+      done
+    }
 
 class SomeProcessorTypeSpec
     extends ScalaTestWithActorTestKit
     with AnyWordSpecLike {
 
   "SomeProcessorType" should {
-    "process events when all required events are received" in {
-      val fieldToMatch = UUID.randomUUID().toString
-
-      val eventA = DomainEventA(fieldToMatch, 1)
-      val eventB = DomainEventB(fieldToMatch, 2)
-
-      val processor = new SomeProcessorType(listOfEvents =
-        List(classOf[DomainEventA], classOf[DomainEventB])
-      )
+    "process events per identifier once all required events are received" in {
+      val id1 = UUID.randomUUID().toString
+      val id2 = UUID.randomUUID().toString
+      val finished = new ConcurrentLinkedQueue[String]()
 
       val managerActor = spawn(
         ProcessorManagerActor("testProcessorManager"),
         "testProcessorManager"
       )
 
-      managerActor ! RegisterProcessor(processor)
-      managerActor ! ProcessEvent(eventA, fieldToMatch)
-      managerActor ! ProcessEvent(eventB, fieldToMatch)
+      managerActor ! RegisterProcessorFactory(
+        name = "some-process",
+        listOfEvents = someProcessorEvents,
+        create = () => new RecordingProcessor(finished)
+      )
+      managerActor ! ProcessEvent(DomainEventB(id1, 2), id1)
+      managerActor ! ProcessEvent(DomainEventA(id2, 3), id2)
+      managerActor ! ProcessEvent(DomainEventA(id1, 1), id1)
 
-      // Since it prints to stdout, we can't easily assert the print,
-      // but we can at least verify it doesn't crash and the logic completes.
-      // In a real scenario, we might want to check for a side effect or a message sent to another actor.
+      eventually {
+        assert(finished.asScala.toList == List(id1))
+      }
+
+      managerActor ! ProcessEvent(DomainEventB(id2, 4), id2)
+
+      eventually {
+        assert(finished.asScala.toSet == Set(id1, id2))
+      }
     }
   }
 }
